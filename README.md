@@ -7,3 +7,5 @@ A free, unlimited chess.com-style game review that runs entirely in the browser.
 - Move labels (Brilliant → Blunder), coach notes, accuracy, practice-your-mistakes, explore lines, history
 
 Third-party: Stockfish (GPLv3, via stockfish.js by Nathan Rugg), chess.js (BSD-2), opening names from lichess-org/chess-openings (CC0).
+
+Live at https://kazp321.github.io/chess-review/
