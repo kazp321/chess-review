@@ -140,6 +140,32 @@
   .modal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}
   .modal .card{max-width:600px;width:100%}
   .retrybox{border:1px solid #3c6e9c;background:#1d2a38}
+  .studybox{border:1px solid #7a6440;background:#2a2419}
+  .main.studying .nostudy{display:none}
+
+  /* improve card */
+  .imp{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px}
+  .imp .muted{flex:1;min-width:160px}
+  .sect{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:14px 0 6px}
+  .orow{display:flex;align-items:center;gap:8px;padding:6px 4px;border-bottom:1px solid var(--line);font-size:13px;flex-wrap:wrap}
+  .orow .nm{flex:1;min-width:150px}
+  .orow .sc{font-variant-numeric:tabular-nums;color:var(--muted);font-size:12px}
+  .orow .warn{color:var(--mist);font-size:12px}
+  .course{padding:8px 4px;border-bottom:1px solid var(--line);font-size:13px}
+  .course .top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .course .top b{flex:1;min-width:150px}
+  .course .why{color:var(--muted);font-size:12px;margin-top:2px}
+
+  /* lessons */
+  .lessons{background:var(--panel2);border-radius:10px;padding:10px 12px;margin-bottom:12px}
+  .lessons .lh{font-weight:700;margin-bottom:6px}
+  .ls{padding:6px 0;border-top:1px solid var(--line);font-size:13px}
+  .ls:first-of-type{border-top:0}
+  .ls .tip{color:#cfd3da;margin-top:2px}
+  .ls a,.coach a{color:var(--accent);cursor:pointer;text-decoration:none;white-space:nowrap}
+  .tag{display:inline-block;margin-top:6px;font-size:12px;background:#3a2f2a;border:1px solid #5a4538;border-radius:12px;padding:1px 8px;color:#f0c9a8}
+  .plans{margin:6px 0 0;padding-left:18px;font-size:13px}
+  .plans li{margin:3px 0}
 </style>
 </head>
 <body>
@@ -153,6 +179,13 @@
     <h3>My chess.com games <span style="flex:1"></span><button class="btn sm" id="reloadGames">↻ Refresh</button></h3>
     <div class="row" style="margin-top:0"><label class="small">Account <input type="text" id="ccUser" value="kazp123" size="12" autocapitalize="off" autocomplete="off"></label><button class="btn sm primary" id="latest">Review latest game</button></div>
     <div class="glist" id="glist"><div class="muted">Loading games…</div></div>
+  </div>
+
+  <div class="card" id="improveCard" style="margin-bottom:12px">
+    <h3>Improve</h3>
+    <div class="imp" style="margin-top:0"><button class="btn primary" id="trainBtn">🎯 Daily training</button><span class="muted" id="trainInfo"></span></div>
+    <div class="imp"><button class="btn" id="openBtn">📖 Openings</button><span class="muted">How your openings are going, plus short lines to learn.</span></div>
+    <div id="openPanel" class="hidden"></div>
   </div>
 
   <div class="card" id="inputCard">
@@ -206,14 +239,14 @@
         </h3>
         <div class="elines" id="elines"><div class="muted">Available once the review finishes.</div></div>
       </div>
-      <div class="card" style="padding:8px"><svg class="graph" id="graph" preserveAspectRatio="none"></svg></div>
-      <div class="card">
+      <div class="card nostudy" style="padding:8px"><svg class="graph" id="graph" preserveAspectRatio="none"></svg></div>
+      <div class="card nostudy">
         <div class="tabs" id="tabs">
           <button data-tab="summary" class="on">Report</button>
           <button data-tab="moves">Moves</button>
           <button data-tab="history">History</button>
         </div>
-        <div id="tab-summary"><div class="summary" id="summary"></div><div class="km" id="keymoments"></div>
+        <div id="tab-summary"><div id="lessons"></div><div class="summary" id="summary"></div><div class="km" id="keymoments"></div>
           <div class="actions"><button class="btn sm" id="practice">🎯 Practise my mistakes</button><button class="btn sm" id="copyPgn">Copy annotated PGN</button></div></div>
         <div id="tab-moves" class="hidden"><div class="moves" id="moves"></div></div>
         <div id="tab-history" class="hidden"><div id="insights"></div><div class="hist" id="history"></div></div>
@@ -399,6 +432,9 @@ let vari = null;                 // {fromPly, moves:[{san, fen, move}], idx}
 let selected = null, drag = null, pendingPromo = null;
 let retry = null;                // {i, queue, solved, msg, hint}
 let threat = null;               // {fen, best}
+let train = null;                // {cards, idx, right} – cross-game spaced-repetition session
+let trainDone = null;            // {right, total} – shown once after a session
+let study = null;                // {c, mode:'study'|'drill', side, tries, hint, msg, done, slips}
 const settings = { live: true, threats: false };
 
 function setStatus(t){ $('status').textContent = t; }
@@ -497,7 +533,7 @@ async function analyse(){
   await openingsReady;
   const my = ++runId;
   await Live.stop();
-  G = game; ply = 0; vari = null; retry = null; selected = null; threat = null;
+  G = game; ply = 0; vari = null; retry = null; selected = null; threat = null; train = null; trainDone = null; leaveStudy();
   markBook();
   flipped = mySide() === 'b';
   $('main').classList.remove('hidden'); $('histOnly').classList.add('hidden');
@@ -708,6 +744,114 @@ function coachText(i){
   return parts.join(' ');
 }
 
+/* =============== mistake themes & lessons =============== */
+const THEMES = {
+  mate_allowed: { label: 'Allowed checkmate',        tip: 'Before each move, look at every check your opponent could give next — especially on your back rank.' },
+  missed_mate:  { label: 'Missed a checkmate',       tip: 'When their king looks exposed, try every check first. Checks, captures, threats — in that order.' },
+  hung:         { label: 'Left a piece hanging',     tip: 'Blunder check: before you let go of the piece, ask "what can they take after this move?"' },
+  tactic:       { label: 'Lost material to a tactic',tip: 'Before you move, look at the checks, captures and threats your opponent would have next.' },
+  missed_win:   { label: 'Missed winning material',  tip: 'Every turn, scan for their undefended pieces and for moves that attack two things at once.' },
+  miss:         { label: "Didn't punish their mistake", tip: 'After every opponent move, ask "what did that move leave undefended?" Their mistakes are your chances.' },
+  plan:         { label: 'Positional slip',          tip: 'No tactic here, just a weaker idea. Compare with the engine line: which piece got better, or which weakness did it avoid?' },
+};
+const BIG_BAD = new Set(['mist','miss','blun']);
+function themeOf(i){
+  const cls = G.cls[i]; if (!cls || !BIG_BAD.has(cls.k)) return null;
+  const pos = G.positions[i], prev = G.positions[i-1], before = G.evals[i-1], after = G.evals[i], mv = pos.move;
+  const s = mv.color === 'w' ? 1 : -1;
+  if (after?.mate != null && after.mate * s < 0) return 'mate_allowed';
+  if (before?.mate != null && before.mate * s > 0 && !(after?.mate != null && after.mate * s > 0)) return 'missed_mate';
+  if (cls.k === 'miss') return 'miss';
+  if (after?.pv?.length){
+    const sw = lineMaterialSwing(pos.fen, after.pv, mv.color, 6);
+    if (sw.min <= -2 && sw.lost.length){
+      const big = [...sw.lost].sort((a,b) => VAL[b.type]-VAL[a.type])[0];
+      const hung = after.pv[0]?.slice(2,4) === mv.to && VAL[mv.piece] >= 3 && big.sq === mv.to;
+      return hung ? 'hung' : 'tactic';
+    }
+  }
+  if (before?.pv?.length && lineMaterialSwing(prev.fen, before.pv, mv.color, 5).end >= 2) return 'missed_win';
+  return 'plan';
+}
+const stripEco = n => String(n || '').replace(/^[A-E]\d\d\s+/, '');
+const familyOf = n => stripEco(n).split(':')[0].trim();
+const plyLink = i => `<a data-ply="${i}">${moveLabel(i)}</a>`;
+function timeBase(){ const m = (G.headers.TimeControl || '').match(/^(\d+)/); return m ? +m[1] : null; }
+
+/* where did *I* leave known opening lines? */
+function bookExit(side){
+  for (let i = 1; i < G.positions.length; i++){
+    if (G.book[i]) continue;
+    if (G.positions[i].move.color !== side || i < 3) return null;
+    const fen = G.positions[i-1].fen, c = new Chess(fen), alts = [];
+    for (const m of c.moves({ verbose: true })){ c.move(m); if (bookLookup(c.fen()) !== undefined) alts.push(m.san); c.undo(); }
+    if (!alts.length) return null;
+    return { i, alts: alts.slice(0, 4), name: G.openingAt[i-1] };
+  }
+  return null;
+}
+
+function gameLessons(side){
+  const out = [];
+  const groups = {}, rushed = [], lowClock = [];
+  const base = timeBase(), fast = base == null ? null : base >= 600 ? 8 : base >= 180 ? 4 : 2;
+  let nMist = 0;
+  for (let i = 1; i < G.positions.length; i++){
+    const c = G.cls[i]; if (!c || c.mover !== side) continue;
+    const t = themeOf(i); if (!t) continue;
+    nMist++;
+    const g = groups[t] ||= { n: 0, drop: 0, plies: [] }; g.n++; g.drop += c.drop; g.plies.push(i);
+    const p = G.positions[i];
+    if (fast != null && p.spent != null && p.spent < fast && i > 10) rushed.push(i);
+    else if (base && p.clk != null && p.clk < Math.min(60, base * 0.1)) lowClock.push(i);
+  }
+  const weight = ([k, g]) => g.drop * (k === 'plan' ? 0.4 : 1);   // tactical lessons first
+  for (const [k, g] of Object.entries(groups).sort((a,b) => weight(b) - weight(a)).slice(0, 2))
+    out.push({ title: THEMES[k].label + (g.n > 1 ? ` ×${g.n}` : ''), tip: THEMES[k].tip, plies: g.plies });
+  if (rushed.length >= 2 || (rushed.length === 1 && nMist <= 2))
+    out.push({ title: 'Moved too fast', tip: `${rushed.length === 1 ? 'This mistake' : rushed.length + ' of your mistakes'} took under ${fast}s. When there are captures or checks around, spend a few extra seconds.`, plies: rushed });
+  else if (lowClock.length >= 2)
+    out.push({ title: 'Time trouble', tip: 'Several mistakes came with very little time left. Play the opening faster and save your thinking for the critical moments.', plies: lowClock });
+  // one habit, at most
+  const own = []; for (let i = 1; i < G.positions.length; i++) if (G.positions[i].move.color === side) own.push(i);
+  let habit = null;
+  if (own.length >= 15 && !own.slice(0, 12).some(i => G.positions[i].move.san.startsWith('O-O'))){
+    const fen = G.positions[own[11]].fen, board = fen.split(' ')[0];
+    const k = new Chess(fen).get(side === 'w' ? 'e1' : 'e8');
+    if (board.includes('Q') && board.includes('q') && k?.type === 'k' && k.color === side)
+      habit = { title: 'King left in the centre', tip: 'Try to castle within the first 10 moves. Once the centre opens, an uncastled king becomes the target.', plies: [own[11]] };
+  }
+  if (!habit){
+    const q = own.slice(0, 6).filter(i => !G.book[i] && G.positions[i].move.piece === 'q');
+    if (q.length >= 2) habit = { title: 'Early queen moves', tip: 'Develop knights and bishops before the queen. An early queen gets chased around and you fall behind in development.', plies: q };
+  }
+  if (!habit){
+    const e = own.filter(i => phaseOf(i) === 'end' && G.cls[i] && !['book','forced'].includes(G.cls[i].k)).map(i => G.cls[i].acc);
+    if (e.length >= 6 && e.reduce((s,x) => s+x, 0) / e.length < 65)
+      habit = { title: 'Endgame technique', tip: 'In endgames the king is a fighting piece: bring it to the centre, push passed pawns, and put rooks behind them.', plies: [] };
+  }
+  if (habit) out.push(habit);
+  return out.slice(0, 3);
+}
+function renderLessons(){
+  const box = $('lessons');
+  if (analysing || !G || study){ box.innerHTML = ''; return; }
+  const side = mySide();
+  if (!side){ box.innerHTML = '<div class="lessons"><div class="muted">Set "Your username" (above) to get personal lessons from this game.</div></div>'; return; }
+  const L = gameLessons(side);
+  let h = '<div class="lessons"><div class="lh">What to take from this game</div>';
+  if (!L.length) h += '<div class="ls">✅ No mistakes from you this game. Nice!</div>';
+  for (const l of L) h += `<div class="ls"><b>${esc(l.title)}</b>${l.plies.length ? ' · ' + l.plies.slice(0, 4).map(plyLink).join(' ') : ''}<div class="tip">${esc(l.tip)}</div></div>`;
+  const bx = bookExit(side);
+  if (bx){
+    const c = G.cls[bx.i], bad = c && BAD.has(c.k);
+    const course = courseFor(familyOf(bx.name), side);
+    h += `<div class="ls">📖 ${bx.name ? `<b>${esc(stripEco(bx.name))}</b>. ` : ''}You left known lines with ${plyLink(bx.i)}${bad ? ` (${CLS[c.k].label.toLowerCase()})` : ''}. Known moves there: <b>${bx.alts.map(esc).join(', ')}</b>.`
+      + (course ? ` <a data-course="${course.id}">Learn the ${esc(course.name)} →</a>` : '') + '</div>';
+  }
+  box.innerHTML = h + '</div>';
+}
+
 /* =============== board =============== */
 function sqXY(sq){ const f = sq.charCodeAt(0)-97, r = +sq[1]-1; return flipped ? [7-f+.5, r+.5] : [f+.5, 7-r+.5]; }
 function sqFromPoint(x, y){
@@ -740,7 +884,7 @@ function renderBoard(){
       const piece = grid[7-r][f];
       const light = (f + r) % 2 === 1;
       const hl = last && (name === last.from || name === last.to);
-      let k = `sq ${light ? 'l' : 'd'}` + (hl ? ' hl' : '') + (selected === name ? ' sel' : '') + (retry?.hint === name ? ' hint' : '');
+      let k = `sq ${light ? 'l' : 'd'}` + (hl ? ' hl' : '') + (selected === name ? ' sel' : '') + ((retry?.hint || study?.hint) === name ? ' hint' : '');
       let inner = piece ? pieceSVG(piece.type, piece.color, 'pc' + (drag && drag.from === name && drag.moved ? ' ghosted' : '')) : '';
       if (targets.has(name)) inner += piece ? '<span class="ring"></span>' : '<span class="dot"></span>';
       if (col === 0) inner += `<span class="co r">${r+1}</span>`;
@@ -765,6 +909,7 @@ function arrow(uci, color, op = .85){
 function renderBoardArrowsOnly(){
   const svg = $('arrows'); if (!svg || !G) return;
   if (retry){ svg.innerHTML = retry.solution ? arrow(retry.solution, '#5fb35f') : ''; return; }
+  if (study?.mode === 'drill'){ svg.innerHTML = ''; return; }
   const st = curState(); let a = '';
   if (st.main){
     const cls = ply > 0 ? G.cls[ply] : null, prevEv = ply > 0 ? G.evals[ply-1] : null;
@@ -783,6 +928,7 @@ function canMoveFrom(sq){
   if (pendingPromo) return false;
   const st = curState(); if (retry && (retry.solved || retry.busy)) return false;
   const c = new Chess(st.fen); const p = c.get(sq);
+  if (study?.mode === 'drill' && (study.done || c.turn() !== study.side || ply >= G.positions.length - 1)) return false;
   return p && p.color === c.turn() && !c.game_over();
 }
 function tryMove(from, to){
@@ -805,6 +951,7 @@ function playMove(from, to, promotion){
   const st = curState(); const c = new Chess(st.fen);
   const m = c.move({ from, to, promotion: promotion || 'q' }); if (!m) { renderBoard(); return; }
   if (retry){ handleRetry(m, c.fen()); return; }
+  if (study?.mode === 'drill'){ drillMove(m, c.fen()); return; }
   if (st.main && ply + 1 < G.positions.length && uciOf(G.positions[ply+1].move) === uciOf(m)){ go(ply + 1); return; }
   const entry = { san: m.san, fen: c.fen(), move: m };
   if (vari){ vari.moves = vari.moves.slice(0, vari.idx + 1); vari.moves.push(entry); vari.idx++; }
@@ -878,32 +1025,240 @@ async function handleRetry(m, newFen){
   if (drop < 2.5){
     retry.solved = true; retry.verdict = drop === 0 ? 'best' : 'exc';
     retry.msg = drop === 0 ? `✅ <b>${m.san}</b> is the best move!` : `✅ <b>${m.san}</b> works too (engine preferred <b>${sanOf(G.positions[i-1].fen, before.best)}</b>).`;
+    gradeTrain();
     render();
   } else {
+    retry.failed = true;
     retry.verdict = drop < 10 ? 'inacc' : drop < 20 ? 'mist' : 'blun';
     retry.msg = `❌ <b>${m.san}</b> isn't it (${CLS[retry.verdict].label.toLowerCase()}). Try again.`;
     render();
     setTimeout(() => { if (retry && retry.i === i && !retry.solved){ retry.shown = null; retry.shownFen = null; retry.verdict = null; render(); } }, 1100);
   }
 }
-function retryHint(){ const b = G.evals[retry.i-1]?.best; if (b){ retry.hint = b.slice(0,2); render(); } }
+function retryHint(){ const b = G.evals[retry.i-1]?.best; if (b){ retry.hint = b.slice(0,2); retry.failed = true; render(); } }
 function retrySolution(){
   const b = G.evals[retry.i-1]?.best; if (!b) return;
   const fen = G.positions[retry.i-1].fen; const c = new Chess(fen); const m = c.move({ from: b.slice(0,2), to: b.slice(2,4), promotion: b[4] });
-  retry.solved = true; retry.solution = b; retry.shown = m; retry.shownFen = c.fen(); retry.verdict = 'best';
+  retry.solved = true; retry.solution = b; retry.shown = m; retry.shownFen = c.fen(); retry.verdict = 'best'; retry.failed = true;
+  gradeTrain();
   retry.msg = `The best move was <b>${m.san}</b>.<div class="line">${uciLineToSan(fen, G.evals[retry.i-1].pv || [b], 8)}</div>`;
   render();
 }
 function retryNext(){
+  if (train){ train.idx++; loadTrainCard(); return; }
   if (retry.queue && retry.queue.length){ const [n, ...rest] = retry.queue; startRetry(n, rest); }
   else exitRetry(true);
 }
-function exitRetry(finished){ const i = retry.i; retry = null; flipped = mySide() === 'b' ? true : flipped; go(i); if (finished) setStatus(''); }
+function exitRetry(finished){ const i = retry.i; retry = null; train = null; flipped = mySide() === 'b' ? true : flipped; go(i); if (finished) setStatus(''); }
 function mistakesFor(side){
   const out = [];
   for (let i = 1; i < G.positions.length; i++){ const c = G.cls[i]; if (c && ['mist','miss','blun'].includes(c.k) && (!side || c.mover === side)) out.push(i); }
   if (!out.length) for (let i = 1; i < G.positions.length; i++){ const c = G.cls[i]; if (c && c.k === 'inacc' && (!side || c.mover === side)) out.push(i); }
   return out;
+}
+
+/* =============== daily training (spaced repetition over past mistakes) =============== */
+const DAY = 864e5;
+const dayStart = (t = Date.now()) => { const d = new Date(t); d.setHours(0,0,0,0); return d.getTime(); };
+function loadDeck(){ try { return JSON.parse(localStorage.getItem('gr_deck') || '[]'); } catch { return []; } }
+function saveDeck(d){ try { localStorage.setItem('gr_deck', JSON.stringify(d.slice(-150))); } catch {} }
+function addToDeck(gid, side){
+  if (!side) return;
+  const deck = loadDeck(), have = new Set(deck.map(c => c.gid + ':' + c.i));
+  for (let i = 1; i < G.positions.length; i++){
+    const c = G.cls[i];
+    if (!c || c.mover !== side || !BIG_BAD.has(c.k) || !G.evals[i-1]?.best || have.has(gid + ':' + i)) continue;
+    deck.push({ gid, i, due: dayStart() + DAY, iv: 0, t: themeOf(i) });   // first seen tomorrow
+  }
+  saveDeck(deck);
+}
+function dueCards(){
+  const ids = new Set(loadHistory().map(g => g.id)), now = Date.now();
+  return loadDeck().filter(c => ids.has(c.gid) && c.due <= now).sort((a,b) => a.due - b.due);
+}
+function renderTrainInfo(){
+  const deck = loadDeck(), due = dueCards().length;
+  $('trainBtn').disabled = !due;
+  let t;
+  if (!deck.length) t = 'Your mistakes from reviewed games turn into puzzles here, spaced out over days so they stick.';
+  else if (due) t = `${due} position${due > 1 ? 's' : ''} from your own games ready${due > 5 ? ' (5 per session)' : ''}.`;
+  else { const next = Math.min(...deck.map(c => c.due)); const d = Math.max(1, Math.round((dayStart(next) - dayStart()) / DAY)); t = `All done for today ✓ · next one ${d === 1 ? 'tomorrow' : 'in ' + d + ' days'}.`; }
+  $('trainInfo').textContent = t;
+}
+async function startTraining(){
+  const cards = dueCards().slice(0, 5); if (!cards.length) return;
+  train = { cards, idx: 0, right: 0 }; trainDone = null;
+  await loadTrainCard();
+}
+async function loadTrainCard(){
+  while (train && train.idx < train.cards.length){
+    const card = train.cards[train.idx];
+    const ok = await openSaved(card.gid, true);
+    if (ok && G.cls[card.i] && G.evals[card.i-1]?.best){
+      startRetry(card.i, null); retry.card = card;
+      window.scrollTo({ top: $('main').offsetTop - 8, behavior: 'smooth' });
+      return;
+    }
+    saveDeck(loadDeck().filter(c => !(c.gid === card.gid && c.i === card.i)));
+    train.idx++;
+  }
+  if (!train) return;
+  const res = { right: train.right, total: train.cards.length };
+  exitRetry(true); trainDone = res; render(); renderTrainInfo();
+}
+function gradeTrain(){
+  const card = retry?.card; if (!card || retry.graded) return;
+  retry.graded = true;
+  const ok = !retry.failed; if (ok) train.right++;
+  let deck = loadDeck(); const c = deck.find(x => x.gid === card.gid && x.i === card.i); if (!c) return;
+  if (ok){ c.iv = c.iv ? Math.round(c.iv * 2.5) : 3; if (c.iv > 60) deck = deck.filter(x => x !== c); }   // graduated
+  else c.iv = 0;
+  c.due = dayStart() + Math.max(1, c.iv) * DAY;
+  saveDeck(deck); renderTrainInfo();
+}
+
+/* =============== openings: your stats + short courses =============== */
+// Lines are mainstream theory. Each move: [san, note]. Notes explain *why*, plans explain what comes next.
+const COURSES = [
+  { id: 'qgd', name: "Queen's Gambit Declined", side: 'w', fam: ["Queen's Gambit Declined", "Queen's Gambit"],
+    why: 'You play 1.d4 2.c4 — this is the reply you meet most.',
+    intro: 'Classical, solid chess: control the centre, develop, castle, then use the c-file.',
+    moves: [['d4'],['d5'],['c4','The Queen\'s Gambit: offer the c-pawn to pull Black\'s d-pawn away from the centre.'],
+      ['e6','Declined. Black holds d5, but the c8-bishop is now locked in — that bishop is Black\'s long-term problem.'],
+      ['Nc3','More pressure on d5.'],['Nf6'],['Bg5','Pins the knight that defends d5.'],['Be7','Breaks the pin.'],
+      ['e3','Solid: frees your f1-bishop and keeps d4 protected.'],['O-O'],['Nf3'],['Nbd7'],
+      ['Rc1','A rook on the c-file — it becomes strong once the file opens after ...dxc4 or cxd5.'],['c6'],
+      ['Bd3'],['dxc4','Black gives up the centre to free their game…'],['Bxc4','…and your bishop still reaches c4 in one move. You\'ve lost no time.'],
+      ['Nd5','Black trades pieces to ease the cramp — a typical defensive idea.'],['Bxe7'],['Qxe7'],['O-O','Castle before starting anything.'],['Nxc3'],['Rxc3'],
+      ['e5','The classic freeing move: Black finally strikes the centre so the c8-bishop can breathe.']],
+    plans: ['Black\'s light-squared bishop is their bad piece. Keep it blocked in; make Black pay for ...e5 or ...c5.',
+      'If Black takes on c4 early, don\'t defend the pawn — play e3 and win it back with Bxc4.',
+      'In the Exchange version (cxd5 exd5), the classic plan is the minority attack: push b4–b5 to leave Black a weak c-pawn.'] },
+  { id: 'qga', name: "Queen's Gambit Accepted", side: 'w', fam: ["Queen's Gambit Accepted"],
+    why: 'Black grabs the c4-pawn against you fairly often.',
+    intro: 'Black takes the pawn but gives up the centre. You win it back easily and keep the better centre.',
+    moves: [['d4'],['d5'],['c4'],['dxc4','Accepted. Black gives up the centre for a pawn they can\'t really keep.'],
+      ['Nf3','Stops ...e5 and prepares e3. No need to rush for the pawn.'],['Nf6'],['e3','Opens the bishop to take back on c4.'],['e6'],
+      ['Bxc4','Pawn regained, and your d4-pawn is the strongest central pawn on the board.'],['c5','Black\'s main counter: hit d4.'],
+      ['O-O'],['a6'],['Qe2','Connects rooks and supports a later e4 or Rd1.'],['b5'],['Bb3'],['Bb7'],
+      ['Rd1','Rook behind the d-pawn — now d4–d5 becomes a real threat.'],['Nbd7'],['Nc3']],
+    plans: ['Your trump is the centre: aim for e3–e4 or the d4–d5 break.',
+      'If you get an isolated d-pawn (after ...cxd4 exd4), keep pieces on and attack — you get open lines and a strong knight on e5.',
+      'Trap to know: if Black clings to the pawn with ...b5 early, a2–a4 undermines it, and after ...c6 axb5 cxb5 your Qf3 hits the a8 rook.'] },
+  { id: 'slav', name: 'Slav Defense', side: 'w', fam: ['Slav Defense', 'Semi-Slav Defense'],
+    why: 'You\'ve met the Slav (…c6) a few times as White with mixed results.',
+    intro: 'Black defends d5 with the c-pawn so the c8-bishop can still get out. You stop ...b5, win the pawn back, then push e4.',
+    moves: [['d4'],['d5'],['c4'],['c6','The Slav: defends d5 without blocking the c8-bishop.'],['Nf3'],['Nf6'],['Nc3'],
+      ['dxc4','Now Black wants to keep the pawn with ...b5.'],['a4','Stops ...b5. You will win c4 back.'],
+      ['Bf5','Bishop out before ...e6 — the whole point of the Slav.'],['e3'],['e6'],['Bxc4','Pawn back, development nearly done.'],
+      ['Bb4'],['O-O'],['O-O'],['Qe2','Prepares e4, gaining space with tempo on the f5-bishop.'],['Nbd7'],['e4'],['Bg6']],
+    plans: ['Main plan: get e3–e4 in (prepared by Qe2) to take the centre and push the bishop back.',
+      'Your a4-pawn gives you the b5 square; a knight landing there can be annoying.',
+      'If Black plays ...e6 before ...Bf5 (Semi-Slav), their bishop stays locked in — just develop and castle.'] },
+  { id: 'pirc', name: 'Pirc Defense', side: 'b', fam: ['Pirc Defense', 'Modern Defense'],
+    why: 'Your main defence to 1.e4 — and where most of your Black losses come from.',
+    intro: 'Let White build a big centre, then attack it. The fianchettoed bishop on g7 does the heavy lifting.',
+    moves: [['e4'],['d6','The Pirc: let White take the centre, then hit it.'],['d4'],['Nf6','Attacks e4 straight away so White must defend it.'],
+      ['Nc3'],['g6'],['Nf3','The Classical system: calm development.'],
+      ['Bg7','The g7-bishop is the soul of the Pirc — it aims at d4 and down the long diagonal.'],['Be2'],
+      ['O-O','Castle early: your king is safe behind g6/g7.'],['O-O'],['Bg4','Develops and pins the knight that defends d4.'],
+      ['Be3'],['Nc6','More pressure on d4.'],['Qd2'],
+      ['e5','The key central strike. In the Pirc you must break with ...e5 or ...c5 — otherwise you just get squeezed.'],
+      ['d5'],['Ne7','The centre is locked: now play on the kingside with ...Nd7 and ...f5, like the King\'s Indian.']],
+    plans: ['Always break the centre with ...e5 or ...c5. Passive Pirc positions are just worse.',
+      'Against 4.Bg5 your f6-knight shields the queen on d8 — move it carelessly and Bxd8 can appear.',
+      'If White castles long and pushes h4–h5 (Be3/Qd2 setups), counterattack fast on the queenside with ...c6, ...b5.',
+      'With White\'s bishop on c4, watch f7: castle early and be careful of Ng5 and Bxf7+ ideas.'] },
+  { id: 'kid', name: "King's Indian Defense", side: 'b', fam: ["King's Indian Defense", 'Indian Defense', 'East Indian Defense', 'Old Indian Defense'],
+    why: 'Your ...Nf6/...g6 setup against 1.d4 — same ideas as your Pirc.',
+    intro: 'Same setup as your Pirc (…Nf6, …g6, …Bg7, …O-O, …d6) against 1.d4. Strike with ...e5, then attack the king.',
+    moves: [['d4'],['Nf6'],['c4'],['g6'],['Nc3'],['Bg7'],['e4'],['d6'],['Nf3'],['O-O','Castle first, then strike the centre.'],
+      ['Be2'],['e5','The central strike — same idea as in your Pirc.'],['O-O'],['Nc6','Pressure on d4 forces White to decide.'],
+      ['d5'],['Ne7','Centre closed. The race starts: White goes for the queenside, you go for the king.'],
+      ['Ne1','White prepares c5 or f3.'],['Nd7','Clears the way for the f-pawn.'],['Nd3'],
+      ['f5','The thematic break. Next comes ...f4, ...g5, ...g4 storming White\'s king.']],
+    plans: ['When White closes the centre with d5, attack on the side your pawns point to: ...f5, ...f4, ...g5.',
+      'If White keeps the tension instead, ...exd4 then ...Re8 putting pressure on e4 is a good alternative.',
+      'Against the London (Bf4) or other slow setups, the same plan works: ...Nf6, ...g6, ...Bg7, ...O-O, ...d6 and break with ...e5 or ...c5.'] },
+];
+function courseFor(fam, side){ return COURSES.find(c => c.side === side && c.fam.includes(fam)) || null; }
+function coursePGN(c){ let s = '', n = 1; c.moves.forEach(([san], k) => { s += (k % 2 === 0 ? `${n}. ` : '') + san + ' '; if (k % 2) n++; }); return s.trim(); }
+function noteAt(p){ return study?.c.moves[p-1]?.[1] || ''; }
+
+async function openCourse(id, mode){
+  const c = COURSES.find(x => x.id === id); if (!c) return;
+  await openingsReady;
+  runId++; await Live.stop();
+  G = parsePGN(coursePGN(c));
+  G.headers = { White: c.side === 'w' ? 'You' : 'Opponent', Black: c.side === 'b' ? 'You' : 'Opponent' };
+  markBook();
+  retry = null; vari = null; train = null; trainDone = null; selected = null; threat = null; analysing = false;
+  study = { c, mode, side: c.side, tries: 0, hint: null, msg: '', done: false, slips: 0 };
+  ply = 0; flipped = c.side === 'b';
+  $('main').classList.remove('hidden'); $('histOnly').classList.add('hidden'); $('progRow').style.display = 'none';
+  render(); refreshLive();
+  window.scrollTo({ top: $('main').offsetTop - 8, behavior: 'smooth' });
+  if (mode === 'drill') setTimeout(drillAuto, 500);
+}
+function leaveStudy(){ study = null; }
+function drillAuto(){
+  if (study?.mode !== 'drill') return;
+  const N = G.positions.length;
+  if (ply >= N - 1){ study.done = true; render(); return; }
+  if (G.positions[ply].fen.split(' ')[1] !== study.side){ go(ply + 1); setTimeout(drillAuto, 450); }
+}
+function drillMove(m, fen){
+  const exp = G.positions[ply + 1].move;
+  if (uciOf(m) === uciOf(exp)){
+    study.hint = null; study.tries = 0;
+    const note = noteAt(ply + 1);
+    study.msg = `✅ <b>${esc(m.san)}</b>${note ? ' — ' + esc(note) : ''}`;
+    go(ply + 1); setTimeout(drillAuto, 600);
+    return;
+  }
+  study.tries++; study.slips++;
+  const b = bookLookup(fen);
+  study.msg = b !== undefined ? `<b>${esc(m.san)}</b> is a known move too${b ? ` (${esc(stripEco(b))})` : ''}, but this line plays something else. Try again.` : `<b>${esc(m.san)}</b> isn't the line. Try again.`;
+  if (study.tries >= 2){ study.hint = exp.from; study.msg += ' Hint: the highlighted piece moves.'; }
+  render();
+}
+function restartDrill(){ openCourse(study.c.id, 'drill'); }
+
+async function openingRows(){
+  await openingsReady;
+  const user = $('ccUser').value.trim().toLowerCase(), me = myName();
+  let src;
+  if (CC.games.length) src = CC.games.map(g => ({ pgn: g.pgn, side: g.white.username.toLowerCase() === user ? 'w' : 'b', r: ccResultFor(g, user) }));
+  else src = loadHistory().map(g => { const side = (g.white||'').toLowerCase() === me ? 'w' : (g.black||'').toLowerCase() === me ? 'b' : null; if (!side) return null;
+    const r = g.result === '1/2-1/2' ? 'D' : (g.result === '1-0') === (side === 'w') ? 'W' : 'L'; return { pgn: g.pgn, side, r }; }).filter(Boolean);
+  const rows = {};
+  for (const g of src){
+    const toks = tokenizeMovetext(g.pgn.replace(/^\s*\[.*\]\s*$/mg, '')).slice(0, 30);
+    const c = new Chess(); let name = null;
+    for (const t of toks){ const m = c.move(t.san.replace(/[!?]+$/, ''), { sloppy: true }); if (!m) break; const v = bookLookup(c.fen()); if (v === undefined) break; if (v) name = v; }
+    if (!name) continue;
+    const fam = familyOf(name), k = g.side + '|' + fam;
+    const r = rows[k] ||= { side: g.side, fam, n: 0, W: 0, D: 0, L: 0 }; r.n++; r[g.r]++;
+  }
+  return { rows: Object.values(rows).sort((a,b) => b.n - a.n), total: src.length };
+}
+async function renderOpenPanel(){
+  const box = $('openPanel');
+  box.innerHTML = '<div class="muted" style="margin-top:8px">Working out your openings…</div>';
+  const { rows, total } = await openingRows();
+  let h = `<div class="sect">Your openings · last ${total} games</div>`;
+  if (!rows.length) h += '<div class="muted">No games to look at yet.</div>';
+  for (const r of rows.slice(0, 6)){
+    const score = (r.W + r.D / 2) / r.n, course = courseFor(r.fam, r.side);
+    h += `<div class="orow"><span class="nm">${r.side === 'w' ? '♔' : '♚'} ${esc(r.fam)}</span><span class="sc">${r.n} games · ${r.W}W ${r.D}D ${r.L}L</span>`
+      + (r.n >= 3 && score < 0.4 ? '<span class="warn">needs work</span>' : '')
+      + (course ? `<button class="btn sm" data-study="${course.id}">Learn</button>` : '') + '</div>';
+  }
+  h += '<div class="sect">Learn a line</div><div class="muted" style="margin-bottom:4px"><b>Study</b> walks through the moves with the ideas behind them. <b>Drill</b> has you play your side from memory.</div>';
+  for (const c of COURSES){
+    h += `<div class="course"><div class="top"><b>${c.side === 'w' ? '♔' : '♚'} ${esc(c.name)}</b><button class="btn sm" data-study="${c.id}">Study</button><button class="btn sm" data-drill="${c.id}">Drill</button></div><div class="why">${esc(c.why)}</div></div>`;
+  }
+  box.innerHTML = h;
 }
 
 /* =============== rendering =============== */
@@ -929,17 +1284,28 @@ function fmtTime(s){ if (s == null) return ''; if (s < 60) return (s < 10 ? s.to
 function renderVerdict(){
   const el = $('verdictCard');
   el.classList.toggle('retrybox', !!retry);
+  el.classList.toggle('studybox', !!study);
+  if (study){ renderStudyVerdict(el); return; }
   if (retry){
     const i = retry.i, mover = G.positions[i].move.color, side = mover === 'w' ? 'White' : 'Black';
-    const left = retry.queue ? retry.queue.length : 0;
+    const left = train ? train.cards.length - train.idx - 1 : retry.queue ? retry.queue.length : 0;
+    const opp = mover === 'w' ? G.headers.Black : G.headers.White;
+    const th = retry.solved && train ? themeOf(i) : null;
     el.innerHTML = `<div class="verdict"><div class="icon">${badgeSVG(G.cls[i].k)}</div><div style="min-width:0">
-      <div class="title">🎯 Find a better move for ${side}</div>
-      <div class="sub">In the game you played <b>${moveLabel(i)}</b> (${CLS[G.cls[i].k].label.toLowerCase()}). Tap or drag a piece.${left ? ` · ${left} more after this` : ''}</div>
+      <div class="title">🎯 ${train ? `Training ${train.idx + 1}/${train.cards.length} · find the best move for ${side}` : `Find a better move for ${side}`}</div>
+      <div class="sub">${train ? `From your game vs ${esc(opp || '?')}${G.headers.Date ? ' (' + esc(G.headers.Date.replace(/\./g, '-')) + ')' : ''}. In that game you` : 'In the game you'} played <b>${moveLabel(i)}</b> (${CLS[G.cls[i].k].label.toLowerCase()}). Tap or drag a piece.${left ? ` · ${left} more after this` : ''}</div>
       ${retry.msg ? `<div class="coach">${retry.msg}</div>` : ''}
+      ${th ? `<div class="tag">🧩 ${THEMES[th].label}</div><div class="coach" style="font-size:13px">${esc(THEMES[th].tip)}</div>` : ''}
       <div class="actions">
-        ${retry.solved ? `<button class="btn sm primary" data-act="rnext">${left ? 'Next mistake →' : 'Done'}</button>` : `<button class="btn sm" data-act="rhint">Hint</button><button class="btn sm" data-act="rsol">Show solution</button>${left ? '<button class="btn sm" data-act="rnext">Skip</button>' : ''}`}
-        <button class="btn sm" data-act="rexit">Exit practice</button>
+        ${retry.solved ? `<button class="btn sm primary" data-act="rnext">${left ? (train ? 'Next position →' : 'Next mistake →') : 'Done'}</button>` : `<button class="btn sm" data-act="rhint">Hint</button><button class="btn sm" data-act="rsol">Show solution</button>${left ? '<button class="btn sm" data-act="rnext">Skip</button>' : ''}`}
+        <button class="btn sm" data-act="rexit">${train ? 'Stop training' : 'Exit practice'}</button>
       </div></div></div>`;
+    return;
+  }
+  if (trainDone && !vari){
+    const { right, total } = trainDone;
+    el.innerHTML = `<div class="verdict"><div><div class="title">🎯 Training done · ${right}/${total} first try</div>
+      <div class="sub">${right === total ? 'All solved first time — those will come back in a few days to make sure they stick.' : 'The ones you missed come back tomorrow. Solved ones come back later, with longer gaps each time.'}</div></div></div>`;
     return;
   }
   if (vari){
@@ -968,16 +1334,42 @@ function renderVerdict(){
     <div class="title" style="color:${c.color}">${moveLabel(ply)} · ${c.label}</div>
     <div class="sub">Eval <span class="evalnum">${fmtScore(ev)}</span>${dropTxt}${t}</div>
     <div class="coach">${coachText(ply)}</div>
+    ${themeOf(ply) ? `<div class="tag">🧩 ${THEMES[themeOf(ply)].label}</div>` : ''}
     ${bestTxt}
     <div class="actions">
       ${BAD.has(cls.k) && !analysing ? '<button class="btn sm primary" data-act="retry">🎯 Retry this move</button>' : ''}
       <button class="btn sm" data-act="prevkey">← Key moment</button><button class="btn sm" data-act="nextkey">Key moment →</button>
     </div></div></div>`;
 }
+function renderStudyVerdict(el){
+  const c = study.c, N = G.positions.length, side = c.side === 'w' ? 'White' : 'Black';
+  const plans = `<ul class="plans">${c.plans.map(p => `<li>${esc(p)}</li>`).join('')}</ul>`;
+  if (study.mode === 'drill'){
+    const body = study.done
+      ? `<div class="coach">✅ Line complete${study.slips ? ` · ${study.slips} slip${study.slips > 1 ? 's' : ''}` : ' with no slips!'}${study.slips ? ' — run it again until it\'s clean.' : ''}</div><div class="coach"><b>Plans from here</b></div>${plans}`
+      : `<div class="coach">${study.msg || (G.positions[ply].fen.split(' ')[1] === study.side ? 'Your move.' : '…')}</div>`;
+    el.innerHTML = `<div class="verdict"><div style="min-width:0;flex:1">
+      <div class="title">🧠 Drill: ${esc(c.name)} as ${side}</div>
+      <div class="sub">Play your side's moves from memory. Move ${Math.ceil(ply/2) || 1} of ${Math.ceil((N-1)/2)}.</div>
+      ${body}
+      <div class="actions">${study.done ? '<button class="btn sm primary" data-act="dagain">Drill again</button>' : ''}<button class="btn sm" data-act="dstudy">Study notes</button><button class="btn sm" data-act="dclose">Close</button></div></div></div>`;
+    return;
+  }
+  let body;
+  if (vari) body = `<div class="coach">Exploring your own line. Tap ✕ Back to game to return to the course.</div>`;
+  else if (ply === 0) body = `<div class="coach">${esc(c.intro)}</div><div class="sub" style="margin-top:6px">Step through with ▶ (or →). You can also try other moves on the board.</div>`;
+  else if (ply === N - 1) body = `${noteAt(ply) ? `<div class="coach">${esc(noteAt(ply))}</div>` : ''}<div class="coach"><b>Plans from here</b></div>${plans}`;
+  else body = `<div class="coach">${esc(noteAt(ply) || (G.positions[ply].move.color === c.side ? 'Natural development.' : 'A normal reply.'))}</div>`;
+  el.innerHTML = `<div class="verdict"><div style="min-width:0;flex:1">
+    <div class="title">📖 ${esc(c.name)}${ply ? ' · ' + moveLabel(ply) : ''}</div>
+    <div class="sub">You play ${side} · move ${ply} of ${N-1}</div>
+    ${body}
+    <div class="actions">${ply === N - 1 ? '<button class="btn sm primary" data-act="ddrill">Drill it from memory →</button>' : '<button class="btn sm" data-act="ddrill">Drill it</button>'}<button class="btn sm" data-act="dclose">Close</button></div></div></div>`;
+}
 function moveLabelFor(v){ return v.fromPly === 0 ? 'the start' : moveLabel(v.fromPly); }
 function renderEngineLines(){
   const box = $('elines'); if (!G) return;
-  if (retry){ box.innerHTML = '<div class="muted">Hidden during practice.</div>'; return; }
+  if (retry || study?.mode === 'drill'){ box.innerHTML = `<div class="muted">Hidden during ${retry ? 'practice' : 'the drill'}.</div>`; return; }
   if (!settings.live){ box.innerHTML = '<div class="muted">Turn on Top lines to see the engine\'s three best moves for any position.</div>'; return; }
   if (analysing){ box.innerHTML = '<div class="muted">Available once the review finishes.</div>'; return; }
   const st = curState();
@@ -1082,12 +1474,14 @@ let rq = false;
 function scheduleRender(){ if (rq) return; rq = true; requestAnimationFrame(() => { rq = false; render(); }); }
 function render(){
   if (!G) return;
-  renderPlayers(); renderBoard(); renderEvalBar(); renderVerdict(); renderEngineLines(); renderGraph(); renderSummary(); renderMoves(); renderVarbar();
+  $('main').classList.toggle('studying', !!study);
+  renderPlayers(); renderBoard(); renderEvalBar(); renderVerdict(); renderEngineLines(); renderGraph(); renderSummary(); renderLessons(); renderMoves(); renderVarbar();
 }
-function go(p){ if (!G) return; vari = null; selected = null; ply = Math.max(0, Math.min(G.positions.length-1, p)); render(); refreshLive(); }
+function go(p){ if (!G) return; trainDone = null; vari = null; selected = null; ply = Math.max(0, Math.min(G.positions.length-1, p)); render(); refreshLive(); }
 
 async function refreshLive(){
   if (!G || analysing || retry) return;
+  if (study?.mode === 'drill'){ await Live.stop(); return; }
   const fen = curState().fen;
   if (settings.threats){
     const c = new Chess(fen);
@@ -1184,15 +1578,18 @@ function saveGame(){
   const acc = gameAccuracy();
   const evs = G.evals.map(e => e ? { c: e.cp, m: e.mate, w: e.winner, b: e.best, p: (e.pv||[]).slice(0,10).join(' '), s: e.second ? { c: e.second.cp, m: e.second.mate } : undefined } : null);
   const counts = {}; for (const c of G.cls) if (c) { counts[c.mover + c.k] = (counts[c.mover + c.k]||0) + 1; }
-  const entry = { id, at: Date.now(), white: G.headers.White, black: G.headers.Black, result: G.headers.Result, date: G.headers.Date, accW: acc.w, accB: acc.b, counts, pgn: G.pgn, evs, mode: $('depth').value };
+  const th = { w: {}, b: {} }; for (let i = 1; i < G.positions.length; i++){ const t = themeOf(i); if (t){ const m = G.cls[i].mover; th[m][t] = (th[m][t] || 0) + 1; } }
+  const entry = { id, at: Date.now(), white: G.headers.White, black: G.headers.Black, result: G.headers.Result, date: G.headers.Date, accW: acc.w, accB: acc.b, counts, th, pgn: G.pgn, evs, mode: $('depth').value };
   const list = loadHistory().filter(g => g.id !== id); list.unshift(entry); saveHistory(list);
-  renderHistory(); if (CC.games.length) renderCCGames();
+  addToDeck(id, mySide());
+  renderHistory(); renderTrainInfo(); if (CC.games.length) renderCCGames();
 }
-async function openSaved(id){
-  const g = loadHistory().find(x => x.id === id); if (!g) return;
+async function openSaved(id, fromTrain = false){
+  const g = loadHistory().find(x => x.id === id); if (!g) return false;
+  if (!fromTrain){ train = null; } trainDone = null; leaveStudy();
   await openingsReady;
   runId++; await Live.stop();
-  try { G = parsePGN(g.pgn); } catch (e){ showErr(e.message); return; }
+  try { G = parsePGN(g.pgn); } catch (e){ showErr(e.message); return false; }
   $('pgn').value = g.pgn;
   markBook();
   G.evals = g.evs.map((e, i) => {
@@ -1207,7 +1604,9 @@ async function openSaved(id){
   classifyAll();
   ply = 0; vari = null; retry = null; analysing = false; flipped = mySide() === 'b';
   $('main').classList.remove('hidden'); $('histOnly').classList.add('hidden'); $('progRow').style.display = 'none';
-  render(); refreshLive(); window.scrollTo({ top: $('main').offsetTop - 8, behavior: 'smooth' });
+  render(); refreshLive();
+  if (!fromTrain) window.scrollTo({ top: $('main').offsetTop - 8, behavior: 'smooth' });
+  return true;
 }
 function renderHistory(){
   const list = loadHistory(); const me = myName();
@@ -1219,12 +1618,16 @@ function renderHistory(){
   // insights for the user
   let ins = '';
   if (me){
-    const mine = list.map(g => { const s = (g.white||'').toLowerCase() === me ? 'w' : (g.black||'').toLowerCase() === me ? 'b' : null; return s ? { s, acc: s === 'w' ? g.accW : g.accB, bl: g.counts?.[s+'blun'] || 0, mi: (g.counts?.[s+'mist'] || 0) + (g.counts?.[s+'miss'] || 0), res: g.result } : null; }).filter(Boolean);
+    const mine = list.map(g => { const s = (g.white||'').toLowerCase() === me ? 'w' : (g.black||'').toLowerCase() === me ? 'b' : null; return s ? { s, acc: s === 'w' ? g.accW : g.accB, bl: g.counts?.[s+'blun'] || 0, mi: (g.counts?.[s+'mist'] || 0) + (g.counts?.[s+'miss'] || 0), res: g.result, th: g.th?.[s] } : null; }).filter(Boolean);
     if (mine.length){
       const avg = mine.reduce((s,x)=>s+(x.acc||0),0)/mine.length;
       const bl = mine.reduce((s,x)=>s+x.bl,0)/mine.length, mi = mine.reduce((s,x)=>s+x.mi,0)/mine.length;
       const wins = mine.filter(x => (x.s === 'w' && x.res === '1-0') || (x.s === 'b' && x.res === '0-1')).length;
       ins = `<div class="muted" style="margin-bottom:6px">Your last ${mine.length} reviewed game${mine.length>1?'s':''}</div><div class="ins"><div><b>${avg.toFixed(1)}</b><span>avg accuracy</span></div><div><b>${bl.toFixed(1)}</b><span>blunders / game</span></div><div><b>${mi.toFixed(1)}</b><span>mistakes / game</span></div></div><div class="muted" style="margin-bottom:8px">Won ${wins} of ${mine.length}</div>`;
+      const tc = {}; let tg = 0;
+      for (const x of mine) if (x.th){ tg++; for (const [k, v] of Object.entries(x.th)) tc[k] = (tc[k] || 0) + v; }
+      const top = Object.entries(tc).sort((a,b) => b[1] - a[1]).slice(0, 2);
+      if (top.length) ins += `<div class="lessons"><div class="lh">Your most common mistakes</div>${top.map(([k, v]) => `<div class="ls"><b>${THEMES[k].label}</b> · ${v} in ${tg} game${tg > 1 ? 's' : ''}<div class="tip">${esc(THEMES[k].tip)}</div></div>`).join('')}</div>`;
     }
   } else if (list.length) ins = '<div class="muted" style="margin-bottom:8px">Enter your username above to see your personal stats.</div>';
   for (const [a, b] of [['history','insights'],['history2','insights2']]){ $(a).innerHTML = html; $(b).innerHTML = ins; }
@@ -1270,23 +1673,35 @@ function annotatedPGN(){
 /* =============== events =============== */
 $('go').onclick = analyse;
 $('stop').onclick = () => { runId++; poolPromise?.then(p => p.cancel()); analysing = false; $('go').disabled = false; setStatus('Stopped'); render(); };
-$('first').onclick = () => { if (retry) return; go(0); };
+const drilling = () => study?.mode === 'drill';
+$('first').onclick = () => { if (retry || drilling()) return; go(0); };
 $('prev').onclick = () => {
-  if (retry || !G) return;
+  if (retry || !G || drilling()) return;
   if (vari){ if (vari.idx >= 0){ vari.idx--; selected = null; render(); refreshLive(); } else { const p = vari.fromPly; go(p - 1 >= 0 ? p - 1 : 0); } return; }
   go(ply - 1);
 };
 $('next').onclick = () => {
-  if (retry || !G) return;
+  if (retry || !G || drilling()) return;
   if (vari){ if (vari.idx < vari.moves.length - 1){ vari.idx++; selected = null; render(); refreshLive(); } return; }
   go(ply + 1);
 };
-$('last').onclick = () => { if (retry || !G) return; if (vari){ vari.idx = vari.moves.length-1; render(); refreshLive(); return; } go(G.positions.length-1); };
+$('last').onclick = () => { if (retry || !G || drilling()) return; if (vari){ vari.idx = vari.moves.length-1; render(); refreshLive(); return; } go(G.positions.length-1); };
 $('flip').onclick = () => { flipped = !flipped; render(); };
 $('exitVar').onclick = () => { if (vari) go(vari.fromPly); };
 $('varline').addEventListener('click', e => { const s = e.target.closest('[data-vi]'); if (s){ vari.idx = +s.dataset.vi; render(); refreshLive(); } });
 $('moves').addEventListener('click', e => { const t = e.target.closest('.mv'); if (t && !retry) go(+t.dataset.ply); });
 $('keymoments').addEventListener('click', e => { const t = e.target.closest('[data-ply]'); if (t && !retry) go(+t.dataset.ply); });
+$('lessons').addEventListener('click', e => {
+  const t = e.target.closest('[data-ply]'); if (t && !retry){ go(+t.dataset.ply); return; }
+  const c = e.target.closest('[data-course]'); if (c) openCourse(c.dataset.course, 'study');
+});
+function closeStudy(){ leaveStudy(); Live.stop(); runId++; G = null; $('main').classList.add('hidden'); renderHistory(); window.scrollTo({ top: $('improveCard').offsetTop - 8, behavior: 'smooth' }); }
+$('trainBtn').onclick = startTraining;
+$('openBtn').onclick = () => { const p = $('openPanel'); p.classList.toggle('hidden'); if (!p.classList.contains('hidden')) renderOpenPanel(); };
+$('openPanel').addEventListener('click', e => {
+  const s = e.target.closest('[data-study]'); if (s){ openCourse(s.dataset.study, 'study'); return; }
+  const d = e.target.closest('[data-drill]'); if (d) openCourse(d.dataset.drill, 'drill');
+});
 $('graph').addEventListener('click', e => { if (!G || retry) return; const r = e.currentTarget.getBoundingClientRect(); go(Math.round((e.clientX - r.left)/r.width * (G.positions.length-1))); });
 $('elines').addEventListener('click', e => { const l = e.target.closest('[data-uci]'); if (l){ const u = l.dataset.uci; playMove(u.slice(0,2), u.slice(2,4), u[4]); } });
 $('verdictCard').addEventListener('click', e => {
@@ -1299,8 +1714,12 @@ $('verdictCard').addEventListener('click', e => {
   else if (a === 'rsol') retrySolution();
   else if (a === 'rnext') retryNext();
   else if (a === 'rexit') exitRetry();
+  else if (a === 'ddrill') openCourse(study.c.id, 'drill');
+  else if (a === 'dstudy') openCourse(study.c.id, 'study');
+  else if (a === 'dagain') restartDrill();
+  else if (a === 'dclose') closeStudy();
 });
-$('practice').onclick = () => { const list = mistakesFor(mySide()); if (list.length){ const [f, ...rest] = list; startRetry(f, rest); window.scrollTo({ top: $('main').offsetTop - 8, behavior: 'smooth' }); } };
+$('practice').onclick = () => { train = null; const list = mistakesFor(mySide()); if (list.length){ const [f, ...rest] = list; startRetry(f, rest); window.scrollTo({ top: $('main').offsetTop - 8, behavior: 'smooth' }); } };
 $('copyPgn').onclick = async () => {
   const txt = annotatedPGN();
   try { await navigator.clipboard.writeText(txt); $('copyPgn').textContent = 'Copied ✓'; setTimeout(() => $('copyPgn').textContent = 'Copy annotated PGN', 1500); }
@@ -1319,7 +1738,7 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'Home') $('first').click();
   else if (e.key === 'End') $('last').click();
   else if (e.key === 'f' || e.key === 'F') $('flip').click();
-  else if (e.key === 'Escape'){ if (retry) exitRetry(); else if (vari) go(vari.fromPly); }
+  else if (e.key === 'Escape'){ if (retry) exitRetry(); else if (vari) go(vari.fromPly); else if (study) closeStudy(); }
 });
 $('glist').addEventListener('click', e => { const g = e.target.closest('.gi'); if (g) openCCGame(+g.dataset.k); });
 $('latest').onclick = () => openCCGame(0);
@@ -1346,6 +1765,7 @@ try {
 try { const u = localStorage.getItem('gr_cc'); if (u) $('ccUser').value = u; } catch {}
 if (!$('me').value.trim()) $('me').value = $('ccUser').value;
 renderHistory();
+renderTrainInfo();
 loadCCGames();
 getPool().catch(() => {});
 </script>
