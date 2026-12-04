@@ -1504,43 +1504,65 @@ async function refreshLive(){
 /* =============== chess.com games =============== */
 const CC = { games: [], loading: false, blocked: false };
 const DRAWS = new Set(['agreed','repetition','stalemate','insufficient','50move','timevsinsufficient']);
-async function ccFetch(url){
+// Requests time out instead of hanging, and back off politely when chess.com throttles.
+async function ccFetch(url, timeoutMs = 20000){
   for (let attempt = 0; attempt < 3; attempt++){
-    const r = await fetch(url);
-    if (r.status === 429){ await new Promise(res => setTimeout(res, 1200 * (attempt + 1))); continue; }
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), timeoutMs);
+    let r;
+    try { r = await fetch(url, { signal: ctl.signal }); }
+    catch (e){ if (e.name === 'AbortError') throw new Error("chess.com didn't respond in time"); throw e; }
+    finally { clearTimeout(t); }
+    if (r.status === 429){ await new Promise(res => setTimeout(res, 1500 * (attempt + 1))); continue; }
     if (r.status === 404) throw Object.assign(new Error('notfound'), { code: 404 });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
+    if (r.status === 403) throw new Error('chess.com is temporarily blocking requests from this network');
+    if (!r.ok) throw new Error('chess.com returned an error (' + r.status + ')');
     return r.json();
   }
-  throw new Error('Chess.com is rate-limiting requests. Try again in a minute.');
+  throw new Error('chess.com is rate-limiting requests');
 }
+// Keep only what the page uses, so games fit comfortably in localStorage.
+const slimGame = g => ({ url: g.url, pgn: g.pgn, rules: g.rules, time_class: g.time_class, end_time: g.end_time,
+  white: { username: g.white.username, rating: g.white.rating, result: g.white.result },
+  black: { username: g.black.username, rating: g.black.rating, result: g.black.result } });
+function ccCache(){ try { return JSON.parse(localStorage.getItem('gr_ccgames') || 'null'); } catch { return null; } }
+function setCCCache(c){ try { localStorage.setItem('gr_ccgames', JSON.stringify(c)); } catch {} }
+let ccNote = '';
 async function loadCCGames(){
   const user = $('ccUser').value.trim().toLowerCase();
   if (!user || CC.loading) return;
   try { localStorage.setItem('gr_cc', user); } catch {}
   if (!$('me').value.trim()) $('me').value = user;
-  CC.loading = true; $('glist').innerHTML = '<div class="muted">Loading games…</div>';
+  CC.loading = true;
+  // 1. show the saved list straight away
+  let cache = ccCache(); if (cache?.user !== user) cache = { user, months: {}, at: 0 };
+  const cachedGames = () => Object.values(cache.months).flat();
+  const finish = games => { CC.games = games.filter(g => (g.rules || 'chess') === 'chess' && g.pgn).sort((a,b) => b.end_time - a.end_time).slice(0, 30); };
+  if (cachedGames().length){ finish(cachedGames()); ccNote = 'Checking for new games…'; renderCCGames(); }
+  else { $('glist').innerHTML = '<div class="muted">Loading games…</div>'; }
+  const slow = setTimeout(() => { if (CC.loading && !CC.games.length) $('glist').innerHTML = '<div class="muted">Still loading — chess.com is being slow…</div>'; }, 5000);
+  // 2. refresh: past months never change, so only the newest month is re-downloaded
   try {
-    // sequential requests (chess.com rate-limits parallel ones)
     const arch = await ccFetch(`https://api.chess.com/pub/player/${encodeURIComponent(user)}/games/archives`);
     const months = (arch.archives || []).slice(-2).reverse();
-    let games = [];
-    for (const m of months){
-      const j = await ccFetch(m);
-      games = games.concat(j.games || []);
-      if (games.length >= 25) break;
+    const keep = {};
+    let n = 0;
+    for (const [k, m] of months.entries()){
+      if (k > 0 && cache.months[m]) keep[m] = cache.months[m];
+      else keep[m] = ((await ccFetch(m)).games || []).filter(g => g.pgn).map(slimGame);
+      n += keep[m].length;
+      if (n >= 25) break;
     }
-    CC.games = games.filter(g => (g.rules || 'chess') === 'chess' && g.pgn).sort((a,b) => b.end_time - a.end_time).slice(0, 30);
-    CC.blocked = false;
+    cache = { user, months: keep, at: Date.now() }; setCCCache(cache);
+    finish(cachedGames()); CC.blocked = false; ccNote = '';
   } catch (e){
-    CC.games = [];
-    if (e.code === 404) $('glist').innerHTML = `<div class="muted">No chess.com account called "${esc(user)}".</div>`;
-    else if (e instanceof TypeError){ CC.blocked = true; }
-    else $('glist').innerHTML = `<div class="muted">Couldn't load games: ${esc(e.message)}</div>`;
-    CC.loading = false; if (CC.blocked) renderCCGames(); return;
+    if (e.code === 404){ CC.games = []; ccNote = ''; clearTimeout(slow); CC.loading = false; $('glist').innerHTML = `<div class="muted">No chess.com account called "${esc(user)}".</div>`; return; }
+    if (e instanceof TypeError && !CC.games.length && location.protocol === 'file:') CC.blocked = true;
+    const msg = e instanceof TypeError ? "Couldn't reach chess.com" : e.message;
+    ccNote = CC.games.length ? `${msg} — showing games saved ${agoMs(cache.at)}.` : `${msg}. Tap ↻ to try again, or paste a PGN below.`;
   }
-  CC.loading = false; renderCCGames();
+  clearTimeout(slow); CC.loading = false; renderCCGames();
 }
+const agoMs = t => { const m = Math.round((Date.now() - t) / 60000); return !t ? 'earlier' : m < 1 ? 'just now' : m < 60 ? m + 'm ago' : m < 1440 ? Math.round(m/60) + 'h ago' : Math.round(m/1440) + 'd ago'; };
 function ccResultFor(g, user){
   const me = g.white.username.toLowerCase() === user ? g.white : g.black;
   return me.result === 'win' ? 'W' : DRAWS.has(me.result) ? 'D' : 'L';
@@ -1552,11 +1574,12 @@ function renderCCGames(){
     $('latest').disabled = true; return;
   }
   const user = $('ccUser').value.trim().toLowerCase();
-  if (!CC.games.length){ box.innerHTML = '<div class="muted">No recent games found (chess.com can take a little while to publish a just-finished game).</div>'; $('latest').disabled = true; return; }
+  const note = ccNote ? `<div class="muted" style="margin-bottom:6px">${esc(ccNote)}</div>` : '';
+  if (!CC.games.length){ box.innerHTML = note || '<div class="muted">No recent games found (chess.com can take a little while to publish a just-finished game).</div>'; $('latest').disabled = true; return; }
   $('latest').disabled = false;
   const reviewed = new Set(loadHistory().map(h => (h.pgn.match(/\[Link "([^"]+)"\]/) || [])[1]).filter(Boolean));
   const ago = t => { const d = (Date.now()/1000 - t); return d < 3600 ? Math.max(1, Math.round(d/60)) + 'm ago' : d < 86400 ? Math.round(d/3600) + 'h ago' : Math.round(d/86400) + 'd ago'; };
-  box.innerHTML = CC.games.map((g, k) => {
+  box.innerHTML = note + CC.games.map((g, k) => {
     const white = g.white.username.toLowerCase() === user;
     const opp = white ? g.black : g.white, me = white ? g.white : g.black;
     const r = ccResultFor(g, user);
